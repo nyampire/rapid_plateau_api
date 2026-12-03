@@ -6,12 +6,19 @@
 各行は `,` で、最終行は `]}` で終わる。全体を json.load せず、1 行ずつ解釈する。
 """
 
+import argparse
 import gzip
 import json
+import logging
 import os
 import re
 import zlib
 from typing import Iterator, NamedTuple, Optional
+
+import psycopg2
+from psycopg2.extras import execute_values
+
+logger = logging.getLogger(__name__)
 
 PREAMBLE = '{"type":"FeatureCollection","features":['
 # 取り込む land_type（100: 田、200: 畑）
@@ -21,6 +28,15 @@ _FILENAME_RE = re.compile(r'^(\d{4})_(\d{5})\d\.json(\.gz)?$')
 
 class FudeFormatError(ValueError):
     """配布データの行を解釈できないときの例外。"""
+
+
+class YearMismatchError(RuntimeError):
+    """同じ市町村に別の年度の行がすでにあるときの例外。"""
+
+
+class ImportStats(NamedTuple):
+    written: int
+    skipped: int
 
 
 class FudeRow(NamedTuple):
@@ -103,3 +119,127 @@ def feature_to_row(feature: dict, city_code: str) -> Optional[FudeRow]:
         edit_year=props.get('edit_year'),
         geometry_json=json.dumps(geom, separators=(',', ':')),
     )
+
+
+# id は way の ID にする整数。polygon_uuid は文字列なので別に持つ。上書きしても id は変わらない
+_CREATE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS fude_polygons (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE,
+    polygon_uuid UUID PRIMARY KEY,
+    city_code    TEXT NOT NULL,
+    land_type    SMALLINT NOT NULL CHECK (land_type IN (100, 200)),
+    issue_year   SMALLINT NOT NULL,
+    edit_year    SMALLINT,
+    geom         geometry(Polygon, 4326) NOT NULL
+)
+"""
+
+_UPSERT_SQL = """
+INSERT INTO fude_polygons
+    (polygon_uuid, city_code, land_type, issue_year, edit_year, geom)
+VALUES %s
+ON CONFLICT (polygon_uuid) DO UPDATE SET
+    city_code = EXCLUDED.city_code,
+    land_type = EXCLUDED.land_type,
+    issue_year = EXCLUDED.issue_year,
+    edit_year = EXCLUDED.edit_year,
+    geom = EXCLUDED.geom
+"""
+_UPSERT_TEMPLATE = '(%s, %s, %s, %s, %s, ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326))'
+
+
+def ensure_schema(conn) -> None:
+    """表が無ければ作る。索引は取り込みのあとに create_indexes で作る。"""
+    with conn.cursor() as cur:
+        cur.execute(_CREATE_TABLE_SQL)
+    conn.commit()
+
+
+def create_indexes(conn) -> None:
+    """空間索引と市町村コードの索引を作り、統計を更新する。"""
+    with conn.cursor() as cur:
+        cur.execute('CREATE INDEX IF NOT EXISTS fude_polygons_geom_gist '
+                    'ON fude_polygons USING GIST (geom)')
+        cur.execute('CREATE INDEX IF NOT EXISTS fude_polygons_city_code_idx '
+                    'ON fude_polygons (city_code)')
+        cur.execute('ANALYZE fude_polygons')
+    conn.commit()
+
+
+def _check_year(cur, city_code: str, file_year: int) -> None:
+    cur.execute('SELECT DISTINCT issue_year FROM fude_polygons WHERE city_code = %s',
+                (city_code,))
+    db_years = sorted(r[0] for r in cur.fetchall())
+    if any(y != file_year for y in db_years):
+        raise YearMismatchError(
+            f'市町村 {city_code} には {db_years} 年度の行がすでにあり、'
+            f'ファイルは {file_year} 年度です。'
+            '古い年度の行を消してから入れ直してください。')
+
+
+def _flush(cur, batch: dict) -> None:
+    # 同じ UUID が 1 回の書き込みに 2 つあると ON CONFLICT が失敗するので、後勝ちで 1 つにする
+    execute_values(cur, _UPSERT_SQL, list(batch.values()), template=_UPSERT_TEMPLATE)
+    batch.clear()
+
+
+def import_file(conn, path: str, batch_size: int = 5000) -> ImportStats:
+    """市町村 1 ファイルを 1 つのトランザクションで書く。
+
+    途中切れは最後まで読まないと分からないため、例外が出たらすべて取り消す。
+    """
+    _, city_code = parse_fude_filename(path)
+    written = skipped = 0
+    batch: dict = {}
+    checked = False
+    try:
+        with conn.cursor() as cur:
+            for feature in iter_fude_features(path):
+                row = feature_to_row(feature, city_code)
+                if row is None:
+                    skipped += 1
+                    continue
+                if not checked:
+                    _check_year(cur, city_code, row.issue_year)
+                    checked = True
+                batch[row.polygon_uuid] = (
+                    row.polygon_uuid, row.city_code, row.land_type,
+                    row.issue_year, row.edit_year, row.geometry_json)
+                written += 1
+                if len(batch) >= batch_size:
+                    _flush(cur, batch)
+            if batch:
+                _flush(cur, batch)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return ImportStats(written=written, skipped=skipped)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description='筆ポリゴンを fude_polygons 表に取り込む')
+    parser.add_argument('--postgres-url', required=True)
+    parser.add_argument('--create-indexes', action='store_true',
+                        help='全ファイルのあとに索引を作る')
+    parser.add_argument('files', nargs='+', metavar='FILE')
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+
+    conn = psycopg2.connect(args.postgres_url)
+    try:
+        ensure_schema(conn)
+        for path in args.files:
+            _, city_code = parse_fude_filename(path)
+            stats = import_file(conn, path)
+            logger.info('市町村 %s: 書いた %d 件、飛ばした %d 件',
+                        city_code, stats.written, stats.skipped)
+        if args.create_indexes:
+            create_indexes(conn)
+            logger.info('索引を作りました')
+    finally:
+        conn.close()
+
+
+if __name__ == '__main__':
+    main()

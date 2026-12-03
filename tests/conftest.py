@@ -177,6 +177,21 @@ def fresh_plateau_full_schema(integration_db_url):
 
 
 @pytest.fixture
+def fresh_fude_schema(integration_db_url):
+    """`fude_polygons` を作り直し、autocommit でない接続を返す。PostGIS が要る。"""
+    import psycopg2
+    from fude_import import ensure_schema
+    conn = psycopg2.connect(integration_db_url)
+    with conn.cursor() as cur:
+        cur.execute('CREATE EXTENSION IF NOT EXISTS postgis')
+        cur.execute('DROP TABLE IF EXISTS fude_polygons')
+    conn.commit()
+    ensure_schema(conn)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
 def plateau_api_class(integration_db_url, monkeypatch):
     """Import ``OSMFJPlateauAPI`` safely under integration test conditions.
 

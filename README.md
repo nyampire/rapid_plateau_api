@@ -110,6 +110,20 @@ python plateau_importer2postgis.py --data-dir <ディレクトリ> --citycode 30
 
 取り込んだあとは、対応エリアの表示を更新するために`python plateau_coverage.py --refresh`を実行してください。
 
+### 筆ポリゴンを取り込む
+
+農林水産省の筆ポリゴン（市町村ごとの`2026_162043.json.gz`のような GeoJSON）を`fude_polygons`表に取り込みます。
+田（`land_type` 100）と畑（200）の、穴のない単純なポリゴンだけを入れます。
+市町村のファイルを並べて渡し、最後に`--create-indexes`を付けると、全ファイルを入れたあとに索引を作ります。
+
+```bash
+python fude_import.py --postgres-url "$DATABASE_URL" --create-indexes 2026_162043.json.gz 2026_162051.json.gz
+```
+
+1 ファイルは 1 つのトランザクションで書くので、ファイルが途中で切れていても、そのファイルの行は 1 件も残りません。
+同じファイルを取り込み直しても、行は重複せず、`id`も変わりません。
+同じ市町村に別の年度の行がすでにあるときは、`YearMismatchError`で止まります。古い年度の行を消してから入れ直してください。
+
 ## API
 
 | 窓口 | 内容 |
@@ -232,6 +246,22 @@ APIのこの変更をデプロイするときは、これらのタグを取り�
 | lat | double precision | 緯度 |
 | lon | double precision | 経度 |
 | geom | geometry(Point, 4326) | 点 |
+
+### fude_polygons
+
+取り込んだ筆ポリゴンです。`fude_import.py`が作ります。
+
+| 列 | 型 | 説明 |
+|---|---|---|
+| id | bigint | way の ID に使う整数（自動採番、一意）。上書きしても変わらない |
+| polygon_uuid | uuid | 筆ポリゴンの ID（主キー） |
+| city_code | text | 市区町村コード（5 桁） |
+| land_type | smallint | 100: 田、200: 畑 |
+| issue_year | smallint | 配布データの年度 |
+| edit_year | smallint | 筆の更新年（空のこともある） |
+| geom | geometry(Polygon, 4326) | 筆の形 |
+
+索引は`fude_import.py --create-indexes`で作ります（`geom`の GiST 索引と`city_code`の索引）。
 
 ### plateau_coverage（マテリアライズドビュー）
 

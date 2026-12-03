@@ -22,6 +22,7 @@ from datetime import datetime
 import re
 import hashlib
 
+import fude_api
 from plateau_coverage import CoverageManager
 from plateau_height_outliers import DEFAULT_NEEDLE_HEIGHT_M
 from plateau_height_warning import annotate_height_warnings
@@ -1093,6 +1094,7 @@ async def root():
         "description": "Plateau建物データをOSM XML形式で配信",
         "endpoints": {
             "buildings": "/api/mapwithai/buildings?bbox=min_lon,min_lat,max_lon,max_lat",
+            "fude": "/api/mapwithai/fude?bbox=min_lon,min_lat,max_lon,max_lat",
             "statistics": "/api/stats"
         }
     }
@@ -1253,6 +1255,72 @@ async def get_buildings(
     except Exception as e:
         logger.error(f"API error: {e}")
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+
+
+@app.get("/api/mapwithai/fude")
+async def get_fude(bbox: str, limit: int = fude_api.FUDE_DEFAULT_LIMIT):
+    """
+    範囲内の筆ポリゴン（OSM XML形式）
+
+    Parameters:
+        bbox: "min_lon,min_lat,max_lon,max_lat"形式。幅と高さは FUDE_MAX_BBOX_SPAN_DEG まで
+        limit: 最大取得件数（1 から FUDE_MAX_LIMIT）
+    """
+    try:
+        coords = [float(x.strip()) for x in bbox.split(',')]
+        if len(coords) != 4:
+            raise ValueError("bbox must have 4 coordinates")
+        min_lon, min_lat, max_lon, max_lat = coords
+
+        if not (-180 <= min_lon <= 180 and -180 <= max_lon <= 180):
+            raise ValueError("Longitude must be between -180 and 180")
+        if not (-90 <= min_lat <= 90 and -90 <= max_lat <= 90):
+            raise ValueError("Latitude must be between -90 and 90")
+        if min_lon >= max_lon or min_lat >= max_lat:
+            raise ValueError("Invalid bbox: min values must be less than max values")
+        span = fude_api.FUDE_MAX_BBOX_SPAN_DEG
+        # 浮動小数点の誤差で、ちょうど上限の幅が弾かれないようにする
+        if max_lon - min_lon > span + 1e-9 or max_lat - min_lat > span + 1e-9:
+            raise ValueError(f"bbox width and height must be at most {span} degrees")
+        if not (1 <= limit <= fude_api.FUDE_MAX_LIMIT):
+            raise ValueError(f"limit must be between 1 and {fude_api.FUDE_MAX_LIMIT}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid parameters: {str(e)}")
+
+    conn = None
+    try:
+        conn = api.get_connection()
+        # 上限を超えたかを知るため、1 件多く読む
+        rows = fude_api.get_fude_in_bbox(
+            conn, min_lon, min_lat, max_lon, max_lat, limit + 1
+        )
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+
+        xml_bytes = fude_api.fude_to_osm_xml(rows).encode('utf-8')
+        return Response(
+            content=xml_bytes,
+            media_type="application/xml",
+            headers={
+                "Content-Type": "application/xml; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+                "Cache-Control": "public, max-age=300",
+                "Content-Length": str(len(xml_bytes)),
+                "X-Fude-Count": str(len(rows)),
+                "X-Fude-Truncated": "true" if truncated else "false",
+            }
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        # DB のエラー文は公開側に出さず、ログにだけ残す
+        logger.error(f"Fude API error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":

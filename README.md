@@ -110,6 +110,21 @@ python plateau_importer2postgis.py --data-dir <ディレクトリ> --citycode 30
 
 取り込んだあとは、対応エリアの表示を更新するために`python plateau_coverage.py --refresh`を実行してください。
 
+### 筆ポリゴンを取り込む
+
+農林水産省の筆ポリゴン（市町村ごとの`2026_162043.json.gz`のような GeoJSON）を`fude_polygons`表に取り込みます。
+田（`land_type` 100）と畑（200）の、穴のない単純なポリゴンだけを入れます。
+市町村のファイルを並べて渡し、最後に`--create-indexes`を付けると、全ファイルを入れたあとに空間索引（GiST）を作ります。
+`city_code`の小さな索引は表を作るときに作るので、ファイルごとの年度の確認は全件を走査しません。
+
+```bash
+python fude_import.py --postgres-url "$DATABASE_URL" --create-indexes 2026_162043.json.gz 2026_162051.json.gz
+```
+
+1 ファイルは 1 つのトランザクションで書くので、ファイルが途中で切れていても、そのファイルの行は 1 件も残りません。
+同じファイルを取り込み直しても、行は重複せず、`id`も変わりません。
+同じ市町村に別の年度の行がすでにあるときは、`YearMismatchError`で止まります。古い年度の行を消してから入れ直してください。
+
 ## API
 
 | 窓口 | 内容 |
@@ -118,6 +133,7 @@ python plateau_importer2postgis.py --data-dir <ディレクトリ> --citycode 30
 | `GET /health` | 動作確認 |
 | `GET /api/stats` | データベースの統計 |
 | `GET /api/mapwithai/buildings?bbox=min_lon,min_lat,max_lon,max_lat` | 範囲内の建物（OSM XML） |
+| `GET /api/mapwithai/fude?bbox=min_lon,min_lat,max_lon,max_lat` | 範囲内の筆ポリゴン（OSM XML） |
 | `GET /api/mapwithai/coverage` | 対応エリア。都市ごとの凹包のGeoJSON FeatureCollection |
 
 ダッシュボードの`/api/dashboard/*`は、ダッシュボードのモジュールが置かれているときだけ組み込まれます。
@@ -129,6 +145,43 @@ python plateau_importer2postgis.py --data-dir <ディレクトリ> --citycode 30
 | `bbox` | string | （必須） | `min_lon,min_lat,max_lon,max_lat` |
 | `limit` | int | 1000 | 返す建物の最大件数 |
 | `use_intersects` | bool | true | trueなら範囲と交わる建物を、falseなら重心が範囲に入る建物を返す |
+
+### 筆ポリゴンの取得のパラメータ
+
+| パラメータ | 型 | 既定値 | 説明 |
+|---|---|---|---|
+| `bbox` | string | （必須） | `min_lon,min_lat,max_lon,max_lat`。幅と高さはそれぞれ0.02度まで |
+| `limit` | int | 2000 | 返す筆の最大件数。1から5000まで |
+
+bboxが不正なとき、幅か高さが上限を超えるとき、`limit`が範囲外のときは400を返します。
+データベースの誤りは500です。
+上限の値は富山市で測った筆の密度をもとに決めています。測り方と結果は次のとおりです。
+
+- 対象は富山市（市区町村コード16201）の筆92,862件です。取り込みの対象外（穴のあるポリゴン）の112件は含みません。
+- ズーム16の標準の Web Mercator XYZ タイル（1辺およそ0.0055度×0.0045度）に分け、筆の代表点（`ST_PointOnSurface`）が入るタイルに数えました。
+- 筆のあるタイル1,848枚のうち、1タイルあたりの筆の数は中央値47件、95パーセンタイル120件、99パーセンタイル159件、最大218件でした。
+- どのタイルも既定の2000件を下回るので、既定の件数（2000）と範囲の上限（0.02度）は変えていません。
+- 範囲の上限いっぱい（タイル4×4枚、およそ0.022度×0.018度）では、最大で2,193件、99パーセンタイルで1,667件でした。筆の多い場所で上限いっぱいの範囲を求めると、既定の件数で切り捨てられることがあります。そのときは`X-Fude-Truncated`が`true`になります。
+
+応答には次のヘッダが付きます。
+
+| ヘッダ | 説明 |
+|---|---|
+| `X-Fude-Count` | 返した筆の数 |
+| `X-Fude-Truncated` | 範囲内の筆が`limit`を超えて切り捨てたときは`true`、そうでなければ`false` |
+
+筆は`way`1本とそのノードとして返します。
+筆のwayに付くタグは次のとおりです。
+
+| タグ | 説明 |
+|---|---|
+| `landuse` | 常に`farmland` |
+| `farmland` | 田（`land_type`が100）のときだけ`paddy` |
+| `crop` | 田のときだけ`rice` |
+| `fude:polygon_uuid` | 筆ポリゴンのUUID |
+| `fude:issue_year` | 配信データの年度 |
+
+`fude:`で始まるタグはエディタが筆の識別に使う内部のタグで、エディタ側で外せるように接頭辞を付けています。
 
 ### LOD2の建物とリレーション
 
@@ -232,6 +285,22 @@ APIのこの変更をデプロイするときは、これらのタグを取り�
 | lat | double precision | 緯度 |
 | lon | double precision | 経度 |
 | geom | geometry(Point, 4326) | 点 |
+
+### fude_polygons
+
+取り込んだ筆ポリゴンです。`fude_import.py`が作ります。
+
+| 列 | 型 | 説明 |
+|---|---|---|
+| id | bigint | way の ID に使う整数（自動採番、一意）。上書きしても変わらない |
+| polygon_uuid | uuid | 筆ポリゴンの ID（主キー） |
+| city_code | text | 市区町村コード（5 桁） |
+| land_type | smallint | 100: 田、200: 畑 |
+| issue_year | smallint | 配布データの年度 |
+| edit_year | smallint | 筆の更新年（空のこともある） |
+| geom | geometry(Polygon, 4326) | 筆の形 |
+
+`city_code`の索引は表を作るときに作ります。`geom`の GiST 索引は、全ファイルを入れたあとに`fude_import.py --create-indexes`で作ります。
 
 ### plateau_coverage（マテリアライズドビュー）
 

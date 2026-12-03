@@ -18,6 +18,11 @@ FUDE_WAY_ID_OFFSET = 10**13
 FUDE_NODE_ID_OFFSET = 10**17
 FUDE_MAX_RING_NODES = 10_000
 
+# 窓口の上限。仮の値で、富山市の筆の密度を測って見直す。
+FUDE_MAX_BBOX_SPAN_DEG = 0.02
+FUDE_DEFAULT_LIMIT = 2000
+FUDE_MAX_LIMIT = 5000
+
 FUDE_SOURCE_URL = 'https://opendata.fude.maff.go.jp/'
 
 

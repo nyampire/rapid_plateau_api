@@ -132,6 +132,7 @@ python fude_import.py --postgres-url "$DATABASE_URL" --create-indexes 2026_16204
 | `GET /health` | 動作確認 |
 | `GET /api/stats` | データベースの統計 |
 | `GET /api/mapwithai/buildings?bbox=min_lon,min_lat,max_lon,max_lat` | 範囲内の建物（OSM XML） |
+| `GET /api/mapwithai/fude?bbox=min_lon,min_lat,max_lon,max_lat` | 範囲内の筆ポリゴン（OSM XML） |
 | `GET /api/mapwithai/coverage` | 対応エリア。都市ごとの凹包のGeoJSON FeatureCollection |
 
 ダッシュボードの`/api/dashboard/*`は、ダッシュボードのモジュールが置かれているときだけ組み込まれます。
@@ -143,6 +144,37 @@ python fude_import.py --postgres-url "$DATABASE_URL" --create-indexes 2026_16204
 | `bbox` | string | （必須） | `min_lon,min_lat,max_lon,max_lat` |
 | `limit` | int | 1000 | 返す建物の最大件数 |
 | `use_intersects` | bool | true | trueなら範囲と交わる建物を、falseなら重心が範囲に入る建物を返す |
+
+### 筆ポリゴンの取得のパラメータ
+
+| パラメータ | 型 | 既定値 | 説明 |
+|---|---|---|---|
+| `bbox` | string | （必須） | `min_lon,min_lat,max_lon,max_lat`。幅と高さはそれぞれ0.02度まで |
+| `limit` | int | 2000 | 返す筆の最大件数。1から5000まで |
+
+bboxが不正なとき、幅か高さが上限を超えるとき、`limit`が範囲外のときは400を返します。
+データベースの誤りは500です。
+上限の値は仮のもので、試行の地域で筆の密度を測って見直します。
+
+応答には次のヘッダが付きます。
+
+| ヘッダ | 説明 |
+|---|---|
+| `X-Fude-Count` | 返した筆の数 |
+| `X-Fude-Truncated` | 範囲内の筆が`limit`を超えて切り捨てたときは`true`、そうでなければ`false` |
+
+筆は`way`1本とそのノードとして返します。
+筆のwayに付くタグは次のとおりです。
+
+| タグ | 説明 |
+|---|---|
+| `landuse` | 常に`farmland` |
+| `farmland` | 田（`land_type`が100）のときだけ`paddy` |
+| `crop` | 田のときだけ`rice` |
+| `fude:polygon_uuid` | 筆ポリゴンのUUID |
+| `fude:issue_year` | 配信データの年度 |
+
+`fude:`で始まるタグはエディタが筆の識別に使う内部のタグで、エディタ側で外せるように接頭辞を付けています。
 
 ### LOD2の建物とリレーション
 

@@ -148,20 +148,28 @@ ON CONFLICT (polygon_uuid) DO UPDATE SET
 _UPSERT_TEMPLATE = '(%s, %s, %s, %s, %s, ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326))'
 
 
+_CITY_CODE_INDEX_SQL = ('CREATE INDEX IF NOT EXISTS fude_polygons_city_code_idx '
+                        'ON fude_polygons (city_code)')
+
+
 def ensure_schema(conn) -> None:
-    """表が無ければ作る。索引は取り込みのあとに create_indexes で作る。"""
+    """表が無ければ作る。
+
+    市町村コードの索引は小さいので、年度の確認が速くなるよう最初から作る。
+    空間索引は取り込みのあとに create_indexes で作る。
+    """
     with conn.cursor() as cur:
         cur.execute(_CREATE_TABLE_SQL)
+        cur.execute(_CITY_CODE_INDEX_SQL)
     conn.commit()
 
 
 def create_indexes(conn) -> None:
-    """空間索引と市町村コードの索引を作り、統計を更新する。"""
+    """空間索引を作り（市町村コードの索引は無ければ作る）、統計を更新する。"""
     with conn.cursor() as cur:
         cur.execute('CREATE INDEX IF NOT EXISTS fude_polygons_geom_gist '
                     'ON fude_polygons USING GIST (geom)')
-        cur.execute('CREATE INDEX IF NOT EXISTS fude_polygons_city_code_idx '
-                    'ON fude_polygons (city_code)')
+        cur.execute(_CITY_CODE_INDEX_SQL)
         cur.execute('ANALYZE fude_polygons')
     conn.commit()
 
@@ -221,7 +229,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description='筆ポリゴンを fude_polygons 表に取り込む')
     parser.add_argument('--postgres-url', required=True)
     parser.add_argument('--create-indexes', action='store_true',
-                        help='全ファイルのあとに索引を作る')
+                        help='全ファイルのあとに空間索引を作る')
     parser.add_argument('files', nargs='+', metavar='FILE')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')

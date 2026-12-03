@@ -114,7 +114,8 @@ python plateau_importer2postgis.py --data-dir <ディレクトリ> --citycode 30
 
 農林水産省の筆ポリゴン（市町村ごとの`2026_162043.json.gz`のような GeoJSON）を`fude_polygons`表に取り込みます。
 田（`land_type` 100）と畑（200）の、穴のない単純なポリゴンだけを入れます。
-市町村のファイルを並べて渡し、最後に`--create-indexes`を付けると、全ファイルを入れたあとに索引を作ります。
+市町村のファイルを並べて渡し、最後に`--create-indexes`を付けると、全ファイルを入れたあとに空間索引（GiST）を作ります。
+`city_code`の小さな索引は表を作るときに作るので、ファイルごとの年度の確認は全件を走査しません。
 
 ```bash
 python fude_import.py --postgres-url "$DATABASE_URL" --create-indexes 2026_162043.json.gz 2026_162051.json.gz
@@ -299,7 +300,7 @@ APIのこの変更をデプロイするときは、これらのタグを取り�
 | edit_year | smallint | 筆の更新年（空のこともある） |
 | geom | geometry(Polygon, 4326) | 筆の形 |
 
-索引は`fude_import.py --create-indexes`で作ります（`geom`の GiST 索引と`city_code`の索引）。
+`city_code`の索引は表を作るときに作ります。`geom`の GiST 索引は、全ファイルを入れたあとに`fude_import.py --create-indexes`で作ります。
 
 ### plateau_coverage（マテリアライズドビュー）
 

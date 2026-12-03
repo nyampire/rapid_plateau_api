@@ -103,3 +103,9 @@ def test_create_indexes_is_repeatable(fresh_fude_schema):
     create_indexes(fresh_fude_schema)
     create_indexes(fresh_fude_schema)
     assert {'fude_polygons_geom_gist', 'fude_polygons_city_code_idx'} <= index_names(fresh_fude_schema)
+
+
+def test_city_code_index_exists_before_data_but_gist_does_not(fresh_fude_schema):
+    names = index_names(fresh_fude_schema)
+    assert 'fude_polygons_city_code_idx' in names
+    assert 'fude_polygons_geom_gist' not in names

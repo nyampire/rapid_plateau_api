@@ -18,7 +18,8 @@ FUDE_WAY_ID_OFFSET = 10**13
 FUDE_NODE_ID_OFFSET = 10**17
 FUDE_MAX_RING_NODES = 10_000
 
-# 窓口の上限。仮の値で、富山市の筆の密度を測って見直す。
+# 窓口の上限。富山市で測った筆の密度（z16 のタイルで最大 218 件、99 パーセンタイル 159 件）に
+# 照らして確かめ、そのまま使う。測り方と結果は README にある。
 FUDE_MAX_BBOX_SPAN_DEG = 0.02
 FUDE_DEFAULT_LIMIT = 2000
 FUDE_MAX_LIMIT = 5000
@@ -78,6 +79,22 @@ def _tags_for(row: Dict) -> List[Tuple[str, str]]:
     return tags
 
 
+def _dedupe_rounded(points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """小数 7 桁に丸めて、直前（環の末尾は始点）と同じになる点を除く。"""
+    kept = []
+    last = None
+    for lon, lat in points:
+        key = (f'{lon:.7f}', f'{lat:.7f}')
+        if key == last:
+            continue
+        kept.append((lon, lat))
+        last = key
+    while len(kept) > 1 and (f'{kept[-1][0]:.7f}', f'{kept[-1][1]:.7f}') == \
+            (f'{kept[0][0]:.7f}', f'{kept[0][1]:.7f}'):
+        kept.pop()
+    return kept
+
+
 def fude_to_osm_xml(rows: List[Dict]) -> str:
     osm = ET.Element('osm')
     osm.set('version', '0.6')
@@ -88,10 +105,15 @@ def fude_to_osm_xml(rows: List[Dict]) -> str:
 
     timestamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     too_long = 0
+    degenerate = 0
     for row in rows:
         points = row['ring'][:-1]   # 終点は始点と同じなので除く
         if len(points) >= FUDE_MAX_RING_NODES:
             too_long += 1
+            continue
+        points = _dedupe_rounded(points)
+        if len(points) < 3:
+            degenerate += 1
             continue
         node_ids = []
         for i, (lon, lat) in enumerate(points):
@@ -114,6 +136,8 @@ def fude_to_osm_xml(rows: List[Dict]) -> str:
             tag.set('k', k)
             tag.set('v', v)
 
+    if degenerate:
+        logger.warning(f'fude: 丸めると 3 点未満になる筆 {degenerate} 件を出さなかった')
     if too_long:
         logger.warning(f'fude: 環の点が {FUDE_MAX_RING_NODES} 以上の筆 {too_long} 件を出さなかった')
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(osm, encoding='unicode')

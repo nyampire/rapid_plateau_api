@@ -1266,7 +1266,6 @@ async def get_fude(bbox: str, limit: int = fude_api.FUDE_DEFAULT_LIMIT):
         bbox: "min_lon,min_lat,max_lon,max_lat"形式。幅と高さは FUDE_MAX_BBOX_SPAN_DEG まで
         limit: 最大取得件数（1 から FUDE_MAX_LIMIT）
     """
-    conn = None
     try:
         coords = [float(x.strip()) for x in bbox.split(',')]
         if len(coords) != 4:
@@ -1280,11 +1279,16 @@ async def get_fude(bbox: str, limit: int = fude_api.FUDE_DEFAULT_LIMIT):
         if min_lon >= max_lon or min_lat >= max_lat:
             raise ValueError("Invalid bbox: min values must be less than max values")
         span = fude_api.FUDE_MAX_BBOX_SPAN_DEG
-        if max_lon - min_lon > span or max_lat - min_lat > span:
+        # 浮動小数点の誤差で、ちょうど上限の幅が弾かれないようにする
+        if max_lon - min_lon > span + 1e-9 or max_lat - min_lat > span + 1e-9:
             raise ValueError(f"bbox width and height must be at most {span} degrees")
         if not (1 <= limit <= fude_api.FUDE_MAX_LIMIT):
             raise ValueError(f"limit must be between 1 and {fude_api.FUDE_MAX_LIMIT}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid parameters: {str(e)}")
 
+    conn = None
+    try:
         conn = api.get_connection()
         # 上限を超えたかを知るため、1 件多く読む
         rows = fude_api.get_fude_in_bbox(
@@ -1308,11 +1312,12 @@ async def get_fude(bbox: str, limit: int = fude_api.FUDE_DEFAULT_LIMIT):
             }
         )
 
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"Invalid parameters: {str(e)}")
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Fude API error: {e}")
-        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+        # DB のエラー文は公開側に出さず、ログにだけ残す
+        logger.error(f"Fude API error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
     finally:
         if conn is not None:
             conn.close()

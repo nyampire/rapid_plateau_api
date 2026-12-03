@@ -110,3 +110,24 @@ def test_root_carries_maff_attribution():
     assert root.get('license') == 'https://opendata.fude.maff.go.jp/'
     assert root.get('copyright') == 'MAFF Japan'
     assert root.get('generator') == 'osmfj-plateau-api'
+
+
+def test_consecutive_equal_points_after_rounding_are_dropped():
+    ring = [(141.0, 43.0), (141.00000001, 43.0), (141.1, 43.0), (141.1, 43.1), (141.0, 43.0)]
+    xml = fude_to_osm_xml([row(id=11, ring=ring)])
+    refs = node_refs_of_way(xml, fude_way_id(11))
+    assert len(refs) == 4 and refs[0] == refs[-1] and len(set(refs)) == 3
+
+
+def test_last_point_equal_to_first_after_rounding_is_dropped():
+    ring = [(141.0, 43.0), (141.1, 43.0), (141.1, 43.1), (141.00000001, 43.0), (141.0, 43.0)]
+    xml = fude_to_osm_xml([row(id=12, ring=ring)])
+    refs = node_refs_of_way(xml, fude_way_id(12))
+    assert len(set(refs)) == 3
+
+
+def test_fude_with_fewer_than_three_distinct_points_is_left_out(caplog):
+    ring = [(141.0, 43.0), (141.00000001, 43.0), (141.1, 43.0), (141.1000000001, 43.0), (141.0, 43.0)]
+    xml = fude_to_osm_xml([row(id=13, ring=ring), row(id=14)])
+    assert way_ids(xml) == {fude_way_id(14)}
+    assert len([r for r in caplog.records if r.levelname == 'WARNING']) == 1

@@ -133,3 +133,46 @@ def test_connection_closed_on_success(client, fake_fude, monkeypatch):
 
 def test_root_lists_fude(client):
     assert 'fude' in client.get('/').json()['endpoints']
+
+
+def test_db_error_text_is_not_leaked(client, fake_fude, monkeypatch):
+    import psycopg2
+    import osmfj_plateau_api
+    conn = MagicMock()
+    monkeypatch.setattr(osmfj_plateau_api.api, 'get_connection', lambda: conn)
+    fake_fude(error=psycopg2.OperationalError('secret table xyz'))
+    r = client.get(f'/api/mapwithai/fude?bbox={BBOX}')
+    assert r.status_code == 500
+    assert 'secret' not in r.text and r.json()['detail'] == 'Internal server error'
+    conn.close.assert_called_once()
+
+
+def test_value_error_from_db_layer_is_500_not_400(client, fake_fude, monkeypatch):
+    import osmfj_plateau_api
+    conn = MagicMock()
+    monkeypatch.setattr(osmfj_plateau_api.api, 'get_connection', lambda: conn)
+    fake_fude(error=ValueError('boom'))
+    r = client.get(f'/api/mapwithai/fude?bbox={BBOX}')
+    assert r.status_code == 500 and 'boom' not in r.text
+    conn.close.assert_called_once()
+
+
+def test_connection_failure_detail_passes_through(client, fake_fude, monkeypatch):
+    import osmfj_plateau_api
+    from fastapi import HTTPException
+
+    def _fail():
+        raise HTTPException(status_code=500, detail='Database connection failed')
+
+    monkeypatch.setattr(osmfj_plateau_api.api, 'get_connection', _fail)
+    r = client.get(f'/api/mapwithai/fude?bbox={BBOX}')
+    assert r.status_code == 500 and r.json()['detail'] == 'Database connection failed'
+
+
+def test_bbox_span_exactly_at_limit_is_ok(client, fake_fude):
+    fake_fude(rows=[])
+    assert client.get('/api/mapwithai/fude?bbox=137.20,36.69,137.22,36.70').status_code == 200
+
+
+def test_bbox_span_just_over_limit_is_400(client, fake_fude):
+    assert client.get('/api/mapwithai/fude?bbox=137.20,36.69,137.2201,36.70').status_code == 400

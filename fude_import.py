@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 import re
+import zlib
 from typing import Iterator, NamedTuple, Optional
 
 PREAMBLE = '{"type":"FeatureCollection","features":['
@@ -40,26 +41,45 @@ def parse_fude_filename(path: str) -> tuple[int, str]:
 
 
 def iter_fude_features(path: str) -> Iterator[dict]:
-    """GeoJSON の地物を 1 件ずつ返す。`.json.gz` と `.json` を受け付ける。"""
+    """GeoJSON の地物を 1 件ずつ返す。`.json.gz` と `.json` を受け付ける。
+
+    行を解釈できない、ファイルが途中で切れている、gzip や文字コードが壊れている
+    場合は FudeFormatError を送出する。
+    """
     opener = gzip.open if path.endswith('.gz') else open
-    with opener(path, 'rt', encoding='utf-8') as f:
-        for n, raw in enumerate(f, start=1):
-            line = raw.rstrip('\r\n')
-            if n == 1:
-                if not line.startswith(PREAMBLE):
-                    raise FudeFormatError(
-                        f'{path} line 1: 1 行 1 地物の形ではありません')
-                line = line[len(PREAMBLE):]
-            if line.endswith(']}'):
-                line = line[:-2]
-            elif line.endswith(','):
-                line = line[:-1]
-            if not line.strip():
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError as e:
-                raise FudeFormatError(f'{path} line {n}: {e}') from e
+    n = 0
+    saw_end = False
+    try:
+        with opener(path, 'rt', encoding='utf-8') as f:
+            for n, raw in enumerate(f, start=1):
+                line = raw.rstrip('\r\n')
+                if n == 1:
+                    if not line.startswith(PREAMBLE):
+                        raise FudeFormatError(
+                            f'{path} line 1: 1 行 1 地物の形ではありません')
+                    line = line[len(PREAMBLE):]
+                if line.endswith(']}'):
+                    line = line[:-2]
+                    saw_end = True
+                elif line.endswith(','):
+                    line = line[:-1]
+                if line.strip():
+                    try:
+                        feature = json.loads(line)
+                    except json.JSONDecodeError as e:
+                        raise FudeFormatError(f'{path} line {n}: {e}') from e
+                    if not isinstance(feature, dict):
+                        raise FudeFormatError(
+                            f'{path} line {n}: 地物が JSON オブジェクトではありません')
+                    yield feature
+                if saw_end:
+                    break
+    except (EOFError, gzip.BadGzipFile, zlib.error, UnicodeDecodeError) as e:
+        raise FudeFormatError(
+            f'{path} line {n + 1} 付近: ファイルが壊れています: {type(e).__name__}: {e}') from e
+    if not saw_end:
+        raise FudeFormatError(
+            f'{path} line {n}: 終端の `]}}` がありません（ファイルが途中で切れています）')
 
 
 def feature_to_row(feature: dict, city_code: str) -> Optional[FudeRow]:

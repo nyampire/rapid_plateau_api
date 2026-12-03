@@ -113,3 +113,47 @@ def test_feature_to_row_paddy():
 ])
 def test_feature_to_row_skips_unexpected(bad):
     assert feature_to_row(feat('a', **bad), '16204') is None
+
+
+def test_iter_detects_truncated_file(tmp_path):
+    # 最終行が `,` で終わる（`]}` を見ずに終わる）
+    body = '{"type":"FeatureCollection","features":[' + line_of(feat('a')) + ',\n' + line_of(feat('b')) + ','
+    plain = tmp_path / '2026_162043.json'
+    plain.write_text(body)
+    with pytest.raises(FudeFormatError, match='途中で切れ'):
+        list(iter_fude_features(str(plain)))
+    gz = tmp_path / '2026_162044.json.gz'
+    with gzip.open(gz, 'wt', encoding='utf-8') as f:
+        f.write(body)
+    with pytest.raises(FudeFormatError, match='途中で切れ'):
+        list(iter_fude_features(str(gz)))
+
+
+def test_iter_wraps_truncated_gzip(tmp_path):
+    path = write_fude_gz(tmp_path, '2026_162043.json.gz', [feat(str(i)) for i in range(200)])
+    data = open(path, 'rb').read()
+    cut = tmp_path / '2026_162044.json.gz'
+    cut.write_bytes(data[:len(data) // 2])
+    with pytest.raises(FudeFormatError, match='2026_162044'):
+        list(iter_fude_features(str(cut)))
+
+
+def test_iter_wraps_corrupt_gzip(tmp_path):
+    path = tmp_path / '2026_162043.json.gz'
+    path.write_bytes(b'this is not gzip data at all')
+    with pytest.raises(FudeFormatError):
+        list(iter_fude_features(str(path)))
+
+
+def test_iter_wraps_invalid_utf8(tmp_path):
+    path = tmp_path / '2026_162043.json'
+    good = '{"type":"FeatureCollection","features":[' + line_of(feat('a')) + ',\n'
+    path.write_bytes(good.encode() + b'\xff\xfe broken,\n')
+    with pytest.raises(FudeFormatError, match='UnicodeDecodeError'):
+        list(iter_fude_features(str(path)))
+
+
+def test_iter_rejects_non_object_line(tmp_path):
+    path = write_fude_raw(tmp_path, '2026_162043.json.gz', ['[1,2]'])
+    with pytest.raises(FudeFormatError, match='line 1'):
+        list(iter_fude_features(path))
